@@ -136,6 +136,91 @@ def load_user(username: str) -> Optional[dict]:
     return json.loads(raw) if raw else None
 
 
+def doc_status(expiry: str):
+    if not expiry:
+        return "none", None
+    days = (date.fromisoformat(expiry) - date.today()).days
+    if days < 0:
+        return "expired", days
+    return ("expiring" if days <= EXPIRING_SOON_DAYS else "ok"), days
+
+
+def to_doc(obj: dict, folders: Optional[Dict[str, dict]] = None) -> dict:
+    name = Path(obj["key"]).name
+    doc_id, filename = name.split("_", 1)
+    meta = obj["metadata"]
+    status, days = doc_status(meta.get("expiry", ""))
+    folder_id = meta.get("folder_id", "")
+    return {
+        "id": doc_id, "filename": filename, "member": meta.get("member", ""),
+        "doc_type": meta.get("doc_type", ""), "expiry": meta.get("expiry", ""),
+        "status": status, "days_left": days, "size_bytes": obj["size"],
+        "folder_id": folder_id, "folder_name": (folders or {}).get(folder_id, {}).get("name", ""),
+        # the real upload time is kept in the metadata, so editing a document does not change it
+        "uploaded_at": meta.get("uploaded") or obj["modified"].astimezone(timezone.utc).isoformat(),
+    }
+
+
+def folder_key(username: str, folder_id: str) -> str:
+    return f"folders/{username}/{folder_id}.json"
+
+
+def load_folders(username: str) -> Dict[str, dict]:
+    out: Dict[str, dict] = {}
+    for obj in storage.list(f"folders/{username}/"):
+        raw = storage.get(obj["key"])
+        if raw:
+            f = json.loads(raw)
+            out[f["id"]] = f
+    return out
+
+
+def save_folder(username: str, folder: dict) -> None:
+    storage.put(folder_key(username, folder["id"]), json.dumps(folder).encode(), "application/json", {})
+
+
+def user_docs(username: str, folders: Optional[Dict[str, dict]] = None) -> List[dict]:
+    folders = load_folders(username) if folders is None else folders
+    return [to_doc(o, folders) for o in storage.list(f"docs/{username}/")]
+
+
+def find_obj(username: str, doc_id: str) -> dict:
+    if not ID_RE.match(doc_id):
+        raise HTTPException(400, "Invalid document id.")
+    items = storage.list(f"docs/{username}/{doc_id}_")
+    if not items:
+        raise HTTPException(404, "Document not found.")
+    return items[0]  # the prefix always contains the user's own name, so other families' files are unreachable
+
+
+def find_key(username: str, doc_id: str) -> str:
+    return find_obj(username, doc_id)["key"]
+
+
+def get_folder_or_404(username: str, folder_id: str) -> dict:
+    if not ID_RE.match(folder_id):
+        raise HTTPException(400, "Invalid folder id.")
+    raw = storage.get(folder_key(username, folder_id))
+    if not raw:
+        raise HTTPException(404, "Folder not found.")
+    return json.loads(raw)
+
+
+def clean_expiry(value: str) -> str:
+    value = (value or "").strip()
+    if value:
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            raise HTTPException(400, "Expiry date must look like 2030-12-31.")
+    return value
+
+
+def folder_view(folder: dict, docs: List[dict]) -> dict:
+    mine = [d for d in docs if d["folder_id"] == folder["id"]]
+    return {**folder, "doc_count": len(mine), "total_bytes": sum(d["size_bytes"] for d in mine)}
+
+
 # ---------------- auth ----------------
 class Credentials(BaseModel):
     username: str
@@ -200,5 +285,76 @@ def meta():
 @app.get("/health")
 def health():
     return {"status": "ok", "host": socket.gethostname(), "backend": storage.backend, "storage": storage.label}
+
+
+# ----- documents -----
+@app.post("/api/documents", status_code=201)
+async def upload(
+    file: List[UploadFile] = File(...),
+    member: str = Form(""),
+    doc_type: str = Form(""),
+    expiry: str = Form(""),
+    folder_id: str = Form(""),
+    user: str = Depends(current_user),
+):
+    """Upload one or many files in one go. Every file is checked first; nothing is saved if one is rejected."""
+    folder = get_folder_or_404(user, folder_id) if folder_id.strip() else None
+    member = member.strip()[:60] or (folder["member"] if folder else "")
+    doc_type = doc_type.strip() or (folder["doc_type"] if folder else "")
+    if not member:
+        raise HTTPException(400, "Family member name is required.")
+    if doc_type not in DOC_TYPES:
+        raise HTTPException(400, f"Please choose a document type: {DOC_TYPES}")
+    expiry = clean_expiry(expiry)
+    if not 1 <= len(file) <= MAX_FILES_PER_UPLOAD:
+        raise HTTPException(400, f"Choose 1 to {MAX_FILES_PER_UPLOAD} files at a time.")
+
+    checked, total = [], 0
+    for f in file:
+        filename = safe_name(f.filename or "")
+        ext = Path(filename).suffix
+        if ext not in ALLOWED_EXTENSIONS:
+            raise HTTPException(400, f"{filename}: unsupported file type '{ext}'. Allowed: {sorted(ALLOWED_EXTENSIONS)}")
+        data = await f.read(MAX_UPLOAD_BYTES + 1)
+        if not data:
+            raise HTTPException(400, f"{filename}: file is empty.")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"{filename}: file too large (max {MAX_UPLOAD_MB} MB each).")
+        if not content_matches(ext, data):
+            raise HTTPException(400, f"{filename}: the content does not look like a real {ext} file.")
+        total += len(data)
+        if total > MAX_BATCH_BYTES:
+            raise HTTPException(413, f"Too much data at once (max {MAX_BATCH_BYTES // 1024 // 1024} MB per upload). Upload in smaller groups.")
+        checked.append((filename, data, f.content_type or "application/octet-stream"))
+
+    now = datetime.now(timezone.utc).isoformat()
+    saved = []
+    for filename, data, ctype in checked:
+        doc_id = uuid.uuid4().hex[:8]
+        storage.put(f"docs/{user}/{doc_id}_{filename}", data, ctype,
+                    {"member": member, "doc_type": doc_type, "expiry": expiry,
+                     "folder_id": folder["id"] if folder else "", "uploaded": now})
+        saved.append({"id": doc_id, "filename": filename, "member": member, "doc_type": doc_type, "expiry": expiry,
+                      "folder_id": folder["id"] if folder else "", "size_bytes": len(data)})
+    return {"count": len(saved), "uploaded": saved}
+
+
+@app.get("/api/documents")
+def list_documents(
+    member: Optional[str] = Query(None), doc_type: Optional[str] = Query(None),
+    q: Optional[str] = Query(None), folder_id: Optional[str] = Query(None, description="a folder id, or 'none'"),
+    user: str = Depends(current_user),
+):
+    docs = user_docs(user)
+    if member and member.strip():
+        docs = [d for d in docs if member.strip().lower() in d["member"].lower()]
+    if doc_type:
+        docs = [d for d in docs if d["doc_type"] == doc_type]
+    if q and q.strip():
+        docs = [d for d in docs if q.strip().lower() in d["filename"].lower()]
+    if folder_id:
+        docs = [d for d in docs if d["folder_id"] == ("" if folder_id == "none" else folder_id)]
+    docs.sort(key=lambda d: d["uploaded_at"], reverse=True)
+    return {"count": len(docs), "documents": docs}
 
 
