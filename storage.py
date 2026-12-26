@@ -29,7 +29,13 @@ class S3Storage:
     def __init__(self, bucket: str, region: str):
         self.bucket = bucket
         self.label = f"s3://{bucket}"
-        self.client = boto3.client("s3", region_name=region, config=Config(signature_version="s3v4"))
+        self.client = boto3.client(
+            "s3", region_name=region,
+            # Keep presigned URLs on the bucket's regional endpoint, including for newly created buckets.
+            config=Config(signature_version="s3v4", s3={
+                "addressing_style": "virtual", "us_east_1_regional_endpoint": "regional",
+            }),
+        )
 
     def put(self, key: str, data: bytes, content_type: str, metadata: Dict[str, str]) -> None:
         try:

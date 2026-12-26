@@ -2,6 +2,7 @@ import contextlib
 import sys
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import boto3
 import pytest
@@ -205,6 +206,7 @@ def test_share_link_and_delete(env):
         assert dl.status_code == 200 and dl.content == PDF
         assert "attachment" in dl.headers["content-disposition"]
     else:
+        assert urlsplit(share["url"]).hostname == f"{BUCKET}.s3.{main.AWS_REGION}.amazonaws.com"
         assert "Signature" in share["url"] or "X-Amz-Signature" in share["url"]
     assert c.delete(f"/api/documents/{doc_id}").status_code == 200
     assert c.get("/api/documents").json()["count"] == 0

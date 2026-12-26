@@ -14,6 +14,7 @@ import socket
 import time
 import uuid
 import zipfile
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -22,7 +23,9 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
+from folder_db import FolderDatabase
 from security import DUMMY_HASH, hash_password, make_token, read_token, verify_password
 from storage import LocalStorage, S3Storage, StorageError
 
@@ -71,7 +74,17 @@ if BACKEND == "s3":
 else:
     storage = LocalStorage(DATA_DIR, _local_link)
 
-app = FastAPI(title="Family Document Locker API", version="1.0.0")
+folder_db = FolderDatabase() if os.getenv("DATABASE_URL") or os.getenv("DATABASE_CREDENTIALS") else None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if folder_db is not None:
+        await run_in_threadpool(folder_db.initialize)
+    yield
+
+
+app = FastAPI(title="Family Document Locker API", version="1.0.0", lifespan=lifespan)
 _failed: Dict[str, List[float]] = {}
 
 
@@ -175,6 +188,8 @@ def folder_key(username: str, folder_id: str) -> str:
 
 
 def load_folders(username: str) -> Dict[str, dict]:
+    if folder_db is not None:
+        return folder_db.list(username)
     out: Dict[str, dict] = {}
     for obj in storage.list(f"folders/{username}/"):
         raw = storage.get(obj["key"])
@@ -185,7 +200,10 @@ def load_folders(username: str) -> Dict[str, dict]:
 
 
 def save_folder(username: str, folder: dict) -> None:
-    storage.put(folder_key(username, folder["id"]), json.dumps(folder).encode(), "application/json", {})
+    if folder_db is not None:
+        folder_db.save(username, folder)
+    else:
+        storage.put(folder_key(username, folder["id"]), json.dumps(folder).encode(), "application/json", {})
 
 
 def user_docs(username: str, folders: Optional[Dict[str, dict]] = None) -> List[dict]:
@@ -209,10 +227,14 @@ def find_key(username: str, doc_id: str) -> str:
 def get_folder_or_404(username: str, folder_id: str) -> dict:
     if not ID_RE.match(folder_id):
         raise HTTPException(400, "Invalid folder id.")
-    raw = storage.get(folder_key(username, folder_id))
-    if not raw:
+    if folder_db is not None:
+        folder = folder_db.get(username, folder_id)
+    else:
+        raw = storage.get(folder_key(username, folder_id))
+        folder = json.loads(raw) if raw else None
+    if folder is None:
         raise HTTPException(404, "Folder not found.")
-    return json.loads(raw)
+    return folder
 
 
 def clean_expiry(value: str) -> str:
@@ -293,7 +315,8 @@ def meta():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "host": socket.gethostname(), "backend": storage.backend, "storage": storage.label}
+    return {"status": "ok", "host": socket.gethostname(), "backend": storage.backend, "storage": storage.label,
+            "folder_backend": "postgresql" if folder_db is not None else storage.backend}
 
 
 # ----- folders (for example one folder with many photos of a land paper) -----
@@ -386,7 +409,10 @@ def delete_folder(folder_id: str, delete_files: bool = Query(False), user: str =
         raise HTTPException(409, f"This folder has {len(objs)} file(s). Delete them with the folder, or move them first.")
     for o in objs:
         storage.delete(o["key"])
-    storage.delete(folder_key(user, folder_id))
+    if folder_db is not None:
+        folder_db.delete(user, folder_id)
+    else:
+        storage.delete(folder_key(user, folder_id))
     return {"message": "Folder deleted.", "files_deleted": len(objs)}
 
 
