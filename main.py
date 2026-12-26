@@ -73,3 +73,132 @@ else:
 
 app = FastAPI(title="Family Document Locker API", version="1.0.0")
 _failed: Dict[str, List[float]] = {}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
+    if request.url.path.startswith("/api"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(StorageError)
+async def storage_error_handler(request: Request, exc: StorageError):
+    log.error("storage error: %s", exc)
+    return JSONResponse(status_code=502, content={"detail": "Storage service error. Please try again."})
+
+
+# ---------------- helpers ----------------
+def safe_name(name: str) -> str:
+    base = Path(name or "").name
+    stem, ext = Path(base).stem, Path(base).suffix.lower()
+    stem = re.sub(r"[^A-Za-z0-9._ -]", "_", stem).strip(" .") or "document"
+    return f"{stem[:80]}{ext}"
+
+
+def content_matches(ext: str, data: bytes) -> bool:
+    """Light check that the file really is what its extension says."""
+    if ext == ".pdf":
+        return data.lstrip()[:5] == b"%PDF-"
+    if ext == ".png":
+        return data[:8] == b"\x89PNG\r\n\x1a\n"
+    if ext in (".jpg", ".jpeg"):
+        return data[:3] == b"\xff\xd8\xff"
+    return True
+
+
+def current_user(request: Request) -> str:
+    token = request.cookies.get("session")
+    data = read_token(SECRET_KEY, token) if token else None
+    if not data or not data.get("u"):
+        raise HTTPException(401, "Please log in.")
+    return data["u"]
+
+
+def set_session(response: Response, username: str) -> None:
+    response.set_cookie(
+        "session", make_token(SECRET_KEY, {"u": username}, SESSION_SECONDS),
+        max_age=SESSION_SECONDS, httponly=True, samesite="strict", secure=COOKIE_SECURE, path="/")
+
+
+def user_key(username: str) -> str:
+    return f"users/{username}.json"
+
+
+def load_user(username: str) -> Optional[dict]:
+    raw = storage.get(user_key(username))
+    return json.loads(raw) if raw else None
+
+
+# ---------------- auth ----------------
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/register", status_code=201)
+def register(body: Credentials):
+    if not ALLOW_REGISTRATION:
+        raise HTTPException(403, "Registration is closed.")
+    username = body.username.strip().lower()
+    if not USERNAME_RE.match(username):
+        raise HTTPException(400, "Username must be 3-30 characters: letters, numbers or underscore.")
+    if len(body.password) < 8 or len(body.password) > 128:
+        raise HTTPException(400, "Password must be 8 to 128 characters.")
+    if load_user(username):
+        raise HTTPException(409, "That username is taken.")
+    record = {"username": username, "pw_hash": hash_password(body.password),
+              "created": datetime.now(timezone.utc).isoformat()}
+    storage.put(user_key(username), json.dumps(record).encode(), "application/json", {})
+    # No session is started here: the person must log in after creating the account.
+    return {"username": username, "message": "Account created. Please log in."}
+
+
+@app.post("/api/login")
+def login(body: Credentials, response: Response):
+    username = body.username.strip().lower()
+    now = time.time()
+    fails = [t for t in _failed.get(username, []) if now - t < FAIL_WINDOW]
+    _failed[username] = fails
+    if len(fails) >= MAX_FAILS:
+        raise HTTPException(429, "Too many failed attempts. Try again in a few minutes.")
+    user = load_user(username) if USERNAME_RE.match(username) else None
+    ok = verify_password(body.password, user["pw_hash"] if user else DUMMY_HASH)
+    if not (user and ok):
+        fails.append(now)
+        raise HTTPException(401, "Invalid username or password.")
+    _failed.pop(username, None)
+    set_session(response, username)
+    return {"username": username}
+
+
+@app.post("/api/logout")
+def logout(response: Response):
+    response.delete_cookie("session", path="/")
+    return {"message": "Logged out."}
+
+
+@app.get("/api/me")
+def me(user: str = Depends(current_user)):
+    return {"username": user}
+
+
+# ---------------- documents ----------------
+@app.get("/api/meta")
+def meta():
+    return {"doc_types": DOC_TYPES, "max_upload_mb": MAX_UPLOAD_MB, "max_files": MAX_FILES_PER_UPLOAD,
+            "allowed_extensions": sorted(ALLOWED_EXTENSIONS), "share_minutes": SHARE_CHOICES_MINUTES,
+            "registration_open": ALLOW_REGISTRATION}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "host": socket.gethostname(), "backend": storage.backend, "storage": storage.label}
+
+
