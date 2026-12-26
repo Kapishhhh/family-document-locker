@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Family Document Locker</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+
+<!-- Login / create account -->
+<main id="authView" class="auth" hidden>
+  <div class="card authcard">
+    <div class="logo" aria-hidden="true">&#128274;</div>
+    <h1>Family Document Locker</h1>
+    <p class="muted">One private place for citizenship, land, school and other important papers.</p>
+    <div class="tabs" role="tablist">
+      <button id="tabLogin" class="tab active" type="button">Log in</button>
+      <button id="tabRegister" class="tab" type="button">Create account</button>
+    </div>
+    <form id="authForm" autocomplete="on">
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required minlength="3" maxlength="30" placeholder="e.g. sharma_family" />
+      <label for="password">Password</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="At least 8 characters" />
+        <button id="pwToggle" class="eye" type="button" aria-label="Show password" aria-pressed="false" title="Show password">
+          <svg class="i-show" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="i-hide" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+        </button>
+      </div>
+      <button id="authBtn" type="submit" class="primary">Log in</button>
+    </form>
+    <div id="authMsg" class="msg" role="status"></div>
+  </div>
+</main>
+
+<!-- Dashboard -->
+<div id="appView" hidden>
+  <header class="top">
+    <div><strong>Family Document Locker</strong></div>
+    <div class="who"><span id="whoami"></span> <button id="logoutBtn" class="ghost" type="button">Log out</button></div>
+  </header>
+
+  <main class="wrap">
+    <div id="toast" class="msg" role="status"></div>
+
+    <section id="alertBox" class="alert" hidden>
+      <h2>Expiry reminders</h2>
+      <p class="small">These papers have an expiry date that you entered. It is only a reminder: <strong>nothing is deleted automatically</strong>. Your documents stay in the locker every day until you delete them.</p>
+      <ul id="alertList"></ul>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2>Folders <span id="folderCount" class="pill">0</span></h2>
+        <button id="newFolderBtn" class="primary inline" type="button">+ Create folder</button>
+      </div>
+      <p class="muted small">Use a folder when one paper has many photos or pages, for example &ldquo;Land papers &ndash; Kathmandu plot&rdquo;.</p>
+      <form id="folderForm" class="grid boxed" hidden>
+        <div><label for="folderName">Folder name</label><input id="folderName" required maxlength="60" placeholder="e.g. Land papers - Kathmandu" /></div>
+        <div><label for="folderMember">Family member <span class="muted">(optional)</span></label><input id="folderMember" maxlength="60" placeholder="e.g. Ram Sharma" /></div>
+        <div><label for="folderType">Document type <span class="muted">(optional)</span></label><select id="folderType"></select></div>
+        <div class="end actions"><button type="submit" class="primary">Create</button><button id="cancelFolder" type="button" class="ghost">Cancel</button></div>
+      </form>
+      <div id="folderGrid" class="folders"></div>
+      <div id="noFolders" class="empty" hidden>No folders yet. Click &ldquo;Create folder&rdquo; to make your first one.</div>
+    </section>
+
+    <section class="card">
+      <h2>Add documents</h2>
+      <form id="uploadForm" class="grid">
+        <div class="wide"><label for="file">Files or photos <span class="muted">(you can select many at once)</span></label><input id="file" type="file" multiple required /></div>
+        <div><label for="uploadFolder">Save in folder</label><select id="uploadFolder"></select></div>
+        <div><label for="member">Family member</label><input id="member" maxlength="60" placeholder="e.g. Ram Sharma" /></div>
+        <div><label for="docType">Document type</label><select id="docType" required></select></div>
+        <div><label for="expiry">Expiry / reminder date <span class="muted">(optional)</span></label><input id="expiry" type="date" /></div>
+        <div class="end"><button id="uploadBtn" type="submit" class="primary">Upload</button></div>
+      </form>
+      <p id="hint" class="muted small"></p>
+    </section>
+
+    <section id="editBox"></section>
+
+    <section id="docsCard" class="card">
+      <div class="row">
+        <h2>My documents <span id="count" class="pill">0</span></h2>
+        <div class="inline-field"><label for="shareMin">Copied link works for</label><select id="shareMin"></select></div>
+      </div>
+      <h3>Search your documents</h3>
+      <form id="filterForm" class="grid">
+        <div><label for="fMember">Search by person&rsquo;s name</label><input id="fMember" placeholder="Type a name, e.g. Ram" /></div>
+        <div><label for="fType">Document type</label><select id="fType"><option value="">All types</option></select></div>
+        <div><label for="fQ">Search by file name</label><input id="fQ" placeholder="e.g. passport" /></div>
+        <div><label for="fFolder">Folder</label><select id="fFolder"></select></div>
+        <div class="end actions"><button type="submit" class="primary">Search</button><button id="clearFilter" type="button" class="ghost">Clear</button></div>
+      </form>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Document</th><th>Person</th><th>Type</th><th>Folder</th><th>Expiry date</th><th>Size</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" class="empty" hidden>No documents found.</div>
+      </div>
+    </section>
+  </main>
+  <footer class="foot">&copy; 2026 Kapish Sah &middot; Family Document Locker</footer>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

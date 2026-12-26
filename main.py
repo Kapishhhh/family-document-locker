@@ -81,8 +81,17 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
+    if request.url.path in ("/docs", "/redoc"):
+        # Swagger UI loads its script and styles from a CDN and starts with a small inline script,
+        # so the API documentation pages get a looser policy. The app itself keeps the strict one.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "img-src 'self' data: https://fastapi.tiangolo.com https://cdn.jsdelivr.net; "
+            "worker-src blob:; frame-ancestors 'none'")
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
     if request.url.path.startswith("/api"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -287,6 +296,100 @@ def health():
     return {"status": "ok", "host": socket.gethostname(), "backend": storage.backend, "storage": storage.label}
 
 
+# ----- folders (for example one folder with many photos of a land paper) -----
+class FolderBody(BaseModel):
+    name: str
+    member: str = ""
+    doc_type: str = ""
+
+
+class FolderPatch(BaseModel):
+    name: Optional[str] = None
+    member: Optional[str] = None
+    doc_type: Optional[str] = None
+
+
+def check_folder_fields(name: str, member: str, doc_type: str):
+    name, member = name.strip(), member.strip()[:60]
+    if not 1 <= len(name) <= 60:
+        raise HTTPException(400, "Folder name must be 1 to 60 characters.")
+    if doc_type and doc_type not in DOC_TYPES:
+        raise HTTPException(400, f"Document type must be one of: {DOC_TYPES}")
+    return name, member
+
+
+@app.post("/api/folders", status_code=201)
+def create_folder(body: FolderBody, user: str = Depends(current_user)):
+    name, member = check_folder_fields(body.name, body.member, body.doc_type)
+    existing = load_folders(user)
+    if len(existing) >= MAX_FOLDERS:
+        raise HTTPException(400, "Folder limit reached.")
+    if any(f["name"].lower() == name.lower() for f in existing.values()):
+        raise HTTPException(409, "You already have a folder with that name.")
+    folder = {"id": uuid.uuid4().hex[:8], "name": name, "member": member, "doc_type": body.doc_type,
+              "created": datetime.now(timezone.utc).isoformat()}
+    save_folder(user, folder)
+    return folder_view(folder, [])
+
+
+@app.get("/api/folders")
+def list_folders(user: str = Depends(current_user)):
+    folders = load_folders(user)
+    docs = user_docs(user, folders)
+    out = sorted((folder_view(f, docs) for f in folders.values()), key=lambda f: f["name"].lower())
+    return {"count": len(out), "folders": out}
+
+
+@app.patch("/api/folders/{folder_id}")
+def update_folder(folder_id: str, body: FolderPatch, user: str = Depends(current_user)):
+    folder = get_folder_or_404(user, folder_id)
+    name, member = check_folder_fields(body.name if body.name is not None else folder["name"],
+                                       body.member if body.member is not None else folder["member"],
+                                       body.doc_type if body.doc_type is not None else folder["doc_type"])
+    others = [f for f in load_folders(user).values() if f["id"] != folder_id]
+    if any(f["name"].lower() == name.lower() for f in others):
+        raise HTTPException(409, "You already have a folder with that name.")
+    folder.update(name=name, member=member, doc_type=body.doc_type if body.doc_type is not None else folder["doc_type"])
+    save_folder(user, folder)
+    return folder_view(folder, user_docs(user, {folder_id: folder}))
+
+
+@app.get("/api/folders/{folder_id}/download")
+def download_folder(folder_id: str, user: str = Depends(current_user)):
+    """All files of a folder in one ZIP (handy for sending land papers to a lawyer or bank)."""
+    folder = get_folder_or_404(user, folder_id)
+    objs = [o for o in storage.list(f"docs/{user}/") if o["metadata"].get("folder_id") == folder_id]
+    if not objs:
+        raise HTTPException(400, "This folder has no files yet.")
+    if sum(o["size"] for o in objs) > MAX_ZIP_BYTES:
+        raise HTTPException(413, "The folder is too large to download as one ZIP. Download the files one by one.")
+    buf, used = io.BytesIO(), set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for o in sorted(objs, key=lambda o: o["key"]):
+            filename = Path(o["key"]).name.split("_", 1)[1]
+            name, n = filename, 1
+            while name.lower() in used:
+                n += 1
+                name = f"{Path(filename).stem} ({n}){Path(filename).suffix}"
+            used.add(name.lower())
+            zf.writestr(name, storage.get(o["key"]) or b"")
+    zip_name = safe_name(folder["name"] + ".zip").replace(".zip", "") or "folder"
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{zip_name}.zip"'})
+
+
+@app.delete("/api/folders/{folder_id}")
+def delete_folder(folder_id: str, delete_files: bool = Query(False), user: str = Depends(current_user)):
+    get_folder_or_404(user, folder_id)
+    objs = [o for o in storage.list(f"docs/{user}/") if o["metadata"].get("folder_id") == folder_id]
+    if objs and not delete_files:
+        raise HTTPException(409, f"This folder has {len(objs)} file(s). Delete them with the folder, or move them first.")
+    for o in objs:
+        storage.delete(o["key"])
+    storage.delete(folder_key(user, folder_id))
+    return {"message": "Folder deleted.", "files_deleted": len(objs)}
+
+
 # ----- documents -----
 @app.post("/api/documents", status_code=201)
 async def upload(
@@ -358,3 +461,79 @@ def list_documents(
     return {"count": len(docs), "documents": docs}
 
 
+@app.get("/api/documents/expiring")
+def expiring(days: int = Query(EXPIRING_SOON_DAYS, ge=1, le=365), user: str = Depends(current_user)):
+    """Documents whose (optional) expiry date has passed or is near. This is only a reminder: nothing is deleted."""
+    docs = [d for d in user_docs(user) if d["days_left"] is not None and d["days_left"] <= days]
+    docs.sort(key=lambda d: d["days_left"])
+    return {"days": days, "count": len(docs), "documents": docs}
+
+
+class DocPatch(BaseModel):
+    member: Optional[str] = None
+    doc_type: Optional[str] = None
+    expiry: Optional[str] = None      # "" removes the expiry date
+    folder_id: Optional[str] = None   # "" moves the file out of its folder
+
+
+@app.patch("/api/documents/{doc_id}")
+def update_document(doc_id: str, body: DocPatch, user: str = Depends(current_user)):
+    obj = find_obj(user, doc_id)
+    meta_now = dict(obj["metadata"])
+    if body.member is not None:
+        if not body.member.strip():
+            raise HTTPException(400, "Family member name cannot be empty.")
+        meta_now["member"] = body.member.strip()[:60]
+    if body.doc_type is not None:
+        if body.doc_type not in DOC_TYPES:
+            raise HTTPException(400, f"Document type must be one of: {DOC_TYPES}")
+        meta_now["doc_type"] = body.doc_type
+    if body.expiry is not None:
+        meta_now["expiry"] = clean_expiry(body.expiry)
+    if body.folder_id is not None:
+        if body.folder_id.strip():
+            get_folder_or_404(user, body.folder_id.strip())
+        meta_now["folder_id"] = body.folder_id.strip()
+    meta_now.setdefault("uploaded", obj["modified"].astimezone(timezone.utc).isoformat())
+    storage.update_metadata(obj["key"], meta_now)
+    return to_doc(find_obj(user, doc_id), load_folders(user))
+
+
+@app.get("/api/documents/{doc_id}/share")
+def share(doc_id: str, minutes: int = Query(SHARE_EXPIRY_SECONDS // 60), user: str = Depends(current_user)):
+    """A temporary download link. The document itself stays in your locker until you delete it."""
+    if minutes not in SHARE_CHOICES_MINUTES:
+        raise HTTPException(400, f"Link time must be one of {SHARE_CHOICES_MINUTES} minutes.")
+    key = find_key(user, doc_id)
+    filename = Path(key).name.split("_", 1)[1]
+    url = storage.presign(key, filename, minutes * 60)
+    return {"id": doc_id, "filename": filename, "expires_in_seconds": minutes * 60, "url": url}
+
+
+@app.delete("/api/documents/{doc_id}")
+def delete_document(doc_id: str, user: str = Depends(current_user)):
+    storage.delete(find_key(user, doc_id))
+    return {"message": "Document deleted.", "id": doc_id}
+
+
+@app.get("/local-download")
+def local_download(token: str):
+    """Only used by the local backend, to mimic S3 presigned links."""
+    if storage.backend != "local":
+        raise HTTPException(404, "Not found.")
+    data = read_token(SECRET_KEY, token)
+    if not data:
+        raise HTTPException(403, "Link is invalid or has expired.")
+    path = storage.path(data["k"])
+    if not path.is_file():
+        raise HTTPException(404, "Document not found.")
+    return FileResponse(path, filename=data["f"], media_type="application/octet-stream")
+
+
+# ---------------- web client ----------------
+app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return FileResponse(BASE_DIR / "static" / "index.html")
