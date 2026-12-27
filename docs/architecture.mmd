@@ -1,0 +1,8 @@
+flowchart LR
+    B[Browser] -->|HTTP :8000| EC2
+    subgraph VPC
+      EC2[EC2 t2.micro<br/>FastAPI + uvicorn]
+    end
+    EC2 -. assumes .-> R[IAM Role<br/>LockerEC2Role]
+    EC2 -->|boto3 + AES256| S3[(S3 bucket<br/>Block Public Access ON<br/>users/ and docs/)]
+    B -->|presigned URL 5 min| S3

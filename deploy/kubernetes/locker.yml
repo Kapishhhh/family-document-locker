@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: family-locker
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: family-locker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: family-locker
+  template:
+    metadata:
+      labels:
+        app: family-locker
+    spec:
+      serviceAccountName: family-locker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+        fsGroup: 10001
+      containers:
+        - name: locker
+          image: REPLACE_WITH_LOCKER_IMAGE
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: STORAGE_BACKEND
+              value: s3
+            - name: AWS_REGION
+              value: ap-southeast-2
+            - name: S3_BUCKET_NAME
+              value: REPLACE_WITH_LOCKER_BUCKET
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: family-locker-session
+                  key: SECRET_KEY
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: '1'
+              memory: 384Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: temp
+              mountPath: /tmp
+      volumes:
+        - name: temp
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: family-locker
+spec:
+  selector:
+    app: family-locker
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -1,0 +1,14 @@
+{
+  "Records": [
+    {
+      "eventSource": "aws:s3",
+      "eventName": "ObjectCreated:Put",
+      "s3": {
+        "object": {
+          "key": "docs%2Fdemo_user%2F1234abcd_Dummy+Document.PDF",
+          "size": 512
+        }
+      }
+    }
+  ]
+}

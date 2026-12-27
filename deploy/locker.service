@@ -1,0 +1,15 @@
+[Unit]
+Description=Family Document Locker (FastAPI)
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/family-document-locker
+Environment=S3_BUCKET_NAME=REPLACE_WITH_YOUR_BUCKET
+Environment=AWS_REGION=REPLACE_WITH_YOUR_REGION
+Environment=SECRET_KEY=REPLACE_WITH_A_LONG_RANDOM_STRING
+ExecStart=/home/ubuntu/family-document-locker/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

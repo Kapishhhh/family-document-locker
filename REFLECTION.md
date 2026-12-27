@@ -1,0 +1,5 @@
+# M1 reflection · EC2 prototype
+
+The first version of Family Document Locker could run on one EC2 instance and serve the web app and FastAPI documentation at `/docs`. In local storage mode, the app saves uploads and metadata to the instance's filesystem. The files are tied to that instance's volume. An EC2 instance can retain its EBS volume across a reboot, but terminating an instance can delete its root volume. A replacement instance starts with a different volume unless the old one is retained and reattached. Two replicas also have separate filesystems, so an upload made through one replica might be missing when a later request reaches the other.
+
+I moved document storage to a private Amazon S3 bucket. The replacement EC2 instance can read the same documents as long as it uses the same bucket and has the appropriate IAM instance role. That makes the app instance replaceable without tying document recovery to its root disk. The existing `/health` screenshot shows the app using S3. A terminate-and-relaunch test would provide separate evidence that a new instance can read an earlier dummy upload.

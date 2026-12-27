@@ -1,0 +1,13 @@
+flowchart LR
+    U([Family member]) --> R[Register and log in]
+    U --> A[Upload document]
+    U --> B[Search and filter]
+    U --> C[See expiring documents]
+    U --> D[Download or copy temporary link]
+    U --> E[Delete document]
+    R --> S[(Private encrypted S3 bucket)]
+    A --> S
+    B --> S
+    C --> S
+    D --> S
+    E --> S

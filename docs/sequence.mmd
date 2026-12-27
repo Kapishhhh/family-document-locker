@@ -1,0 +1,19 @@
+sequenceDiagram
+    actor U as Family member (Browser)
+    participant API as FastAPI on EC2
+    participant IAM as IAM Role
+    participant S3 as Private S3 bucket (encrypted)
+    U->>API: POST /api/login (username, password)
+    API->>S3: read users/name.json
+    API->>API: verify PBKDF2 hash, set signed cookie
+    API-->>U: 200 + session cookie (HttpOnly)
+    U->>API: POST /api/documents (file, member, type, expiry)
+    API->>API: check session, type, size, file content
+    API->>IAM: get temporary credentials
+    IAM-->>API: short-lived keys
+    API->>S3: put docs/user/id_name (AES256 + metadata)
+    API-->>U: 201 Created
+    U->>API: GET /api/documents/id/share
+    API-->>U: presigned URL (5 min)
+    U->>S3: GET presigned URL
+    S3-->>U: file download
