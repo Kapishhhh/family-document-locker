@@ -8,7 +8,7 @@ Built with **FastAPI** and **Amazon S3**, hosted on **EC2** with an **IAM role**
 - Upload a document with family member, type and an optional expiry date
 - Search and filter by member, type or file name
 - "Needs attention" list for documents that are expired or expire within 30 days
-- Download, or copy a temporary link that stops working after 5 minutes
+- Download, or copy a temporary link that expires after 5, 30, or 60 minutes
 - Delete documents
 
 ## Security built in
@@ -25,18 +25,40 @@ Built with **FastAPI** and **Amazon S3**, hosted on **EC2** with an **IAM role**
 | Browser hardening | Content-Security-Policy, X-Frame-Options, nosniff, no-store on API responses |
 
 ## Run it on your own computer (no AWS needed)
+
+Install Python 3.12, download or clone the repository, and open a terminal in the folder containing `run_local.py`.
+
+### Windows PowerShell
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run_local.py
+```
+
+### macOS or Linux
+
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python3.12 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 python run_local.py
 ```
-Open http://localhost:8000, click **Create account**, and start uploading. Files are saved in the `data/` folder.
-API documentation is at http://localhost:8000/docs.
 
-## Next AWS milestones
+Keep the terminal open. Open [http://localhost:8000](http://localhost:8000), choose **Create account**, then sign in and upload a dummy file. Local accounts and files are saved in `data/`. View the [API docs](http://localhost:8000/docs) or the [health check](http://localhost:8000/health). Press `Ctrl+C` to stop the app.
 
-See the [deployment and evidence guide](docs/aws-milestones.md) for the S3 upload Lambda, Beanstalk with PostgreSQL, and the Docker deployment on EKS. The Terraform stacks are under `infra/`.
+## Where the locker ran
+
+| Environment | What it demonstrates |
+| --- | --- |
+| Local Python app and Docker | The dashboard and FastAPI run locally with files saved on disk. |
+| Amazon EC2 | The hosted locker uses private Amazon S3, an IAM instance role, Amazon VPC, and security groups. The dashboard, `/docs`, and `/health` were verified at `http://54.252.210.139:8000`. |
+| AWS Elastic Beanstalk | A separate hosted demo uses Amazon RDS for PostgreSQL for folder information and private S3 for accounts and files. HTTP access is restricted to the configured IP. |
+| Amazon EKS | The Docker image was published to private Amazon ECR and deployed on Kubernetes. The demo uses `kubectl port-forward` for app access. |
+
+The S3 upload trigger runs **AWS Lambda**, which logs file size and image dimensions to **Amazon CloudWatch**. **Terraform** manages the infrastructure defined under `infra/`. **AWS Budgets** and **Cost Explorer** were used to check costs.
+
+See the [deployment and evidence guide](docs/aws-milestones.md) for setup details and the [complete screenshot collection](screenshots/evidence/) for localhost, hosted app, AWS Console, and terminal evidence.
 
 ## Run the tests (no AWS needed)
 ```bash

@@ -4,6 +4,8 @@ The EC2 locker and its S3 upload Lambda use the original private bucket. Beansta
 
 ## Evidence checklist
 
+The [full screenshot collection](../screenshots/evidence/) contains all 34 localhost, AWS Console, and deployment captures under their original filenames.
+
 | Milestone | Evidence available | Still needed for the demonstration |
 | --- | --- | --- |
 | M1 · EC2 | `03-ec2-instance.png`, `05-service-running.png`, `08-api-docs.png`, and [the reflection](../REFLECTION.md) | Capture the EC2 URL again if the instance address changes. |
